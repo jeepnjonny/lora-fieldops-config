@@ -2,6 +2,8 @@ package io.github.jeepnjonny.lorafieldops.serial
 
 /** APRS.fi KISS TNC service: the UUID the tracker advertises (used to find it in a scan). */
 const val KISS_SERVICE_UUID = "00000001-ba2a-46c9-ae49-01b0961f68bb"
+/** Phone → tracker KISS frames for the tracker to transmit. */
+const val KISS_RX_CHAR_UUID = "00000002-ba2a-46c9-ae49-01b0961f68bb"
 /** Tracker → phone KISS notifications. */
 const val KISS_TX_CHAR_UUID = "00000003-ba2a-46c9-ae49-01b0961f68bb"
 

@@ -1,6 +1,8 @@
 package io.github.jeepnjonny.lorafieldops.platform
 
 import androidx.compose.runtime.Composable
+import io.github.jeepnjonny.lorafieldops.bridge.KissBridge
+import io.github.jeepnjonny.lorafieldops.bridge.KissSubscription
 import io.github.jeepnjonny.lorafieldops.firmware.OtaLink
 import io.github.jeepnjonny.lorafieldops.logger.CoverageLogger
 import io.github.jeepnjonny.lorafieldops.serial.DeviceTransport
@@ -21,6 +23,8 @@ interface AppPlatform {
     val usb: UsbSupport?
     val location: LocationSource
     val coverageLogger: CoverageLogger
+    /** Shares the tracker's KISS link with APRSdroid over local TCP; null where there is no APRSdroid (iOS). */
+    val kissBridge: KissBridge? get() = null
     /** Hands [text] to the system share sheet. */
     fun shareText(text: String, subject: String)
     /** Firmware updates over Bluetooth, or null where the app doesn't offer them yet. */
@@ -42,15 +46,26 @@ interface BleScanner {
 
 /**
  * The tracker's Bluetooth link: the setup CLI (as a [DeviceTransport]) plus the KISS
- * notifications the coverage logger listens to.
+ * service the coverage logger and the APRSdroid bridge use.
  */
 interface BleLink : DeviceTransport {
-    /** Raw KISS bytes from the tracker, while notifications are on. */
+    /** Raw KISS bytes from the tracker, while [kissSubscription] is held. */
     val kissFlow: SharedFlow<ByteArray>
     /** Starts connecting; progress and the outcome arrive as [connectionEvents]. */
     fun open()
-    /** Turns the KISS notifications on or off. Throws when the tracker has no KISS service. */
-    suspend fun setKissNotifications(enabled: Boolean)
+    /**
+     * The KISS notifications, shared between users (logger, bridge). Built on the link's
+     * own on/off switch; acquiring throws when the tracker has no KISS service.
+     */
+    val kissSubscription: KissSubscription
+
+    /**
+     * Sends one complete KISS frame (FEND-delimited, escaped) to the tracker, which
+     * transmits it over LoRa, or answers it itself when it is a message addressed to it.
+     */
+    suspend fun writeKiss(frame: ByteArray) {
+        throw UnsupportedOperationException("Sending packets over Bluetooth isn't available on this platform")
+    }
 
     /** Firmware update services the tracker offered when the link opened. */
     val updateServices: TrackerUpdateServices get() = TrackerUpdateServices()

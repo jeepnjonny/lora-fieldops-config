@@ -57,7 +57,7 @@ configuring a tracker. While it is off, the app sends nothing anywhere.
 
 1. On the website, open the Account tab, then Upload keys, and create a key (it starts with `acv_`).
    Register the tracker as one of your devices.
-2. In the app: connect screen → *Coverage logger settings* (or the *Logger* tab while
+2. In the app: connect screen → *Logger & APRSdroid settings* (or the *Link* tab while
    connected over Bluetooth). Turn it on and enter the key. Leave the device callsign
    blank to use the connected tracker's own: its callsign, or `CALLSIGN:TACTICAL` when a
    tactical callsign is set (the tracker then beacons as an object). Type one to override it.
@@ -68,8 +68,8 @@ configuring a tracker. While it is off, the app sends nothing anywhere.
 - It listens on the tracker's Bluetooth KISS service alongside the setup link, so it
   works only over Bluetooth, and only with trackers set up for Bluetooth configuration
   ("Require PIN" on).
-- **The tracker allows one Bluetooth phone at a time.** APRSDroid can't be connected
-  to the tracker while the logger is.
+- **The tracker allows one Bluetooth phone at a time.** APRSdroid can't connect to the
+  tracker directly while the logger is. Use *Share with APRSdroid* (below) instead.
 - Each packet is stamped with the phone's clock. Your own packets are uploaded as `tx`.
   Everything heard is uploaded as `rx`, including your own packets repeated by a digipeater.
   When the firmware reports RSSI/SNR, those values are attached to the `rx` entries.
@@ -84,6 +84,38 @@ configuring a tracker. While it is off, the app sends nothing anywhere.
 - The upload key is stored encrypted on the phone. If the website rejects the key
   or the device, uploads stop and the logger screen shows why. They start again
   after you change a setting.
+
+## Share with APRSdroid (Android)
+
+Lets [APRSdroid](https://aprsdroid.org/) use the tracker through this app's Bluetooth
+connection, so you can send and receive APRS messages while the coverage logger runs.
+Off by default.
+
+**Setup**
+
+1. In the app: connect screen → *Logger & APRSdroid settings* (or the *Link* tab while
+   connected over Bluetooth). Turn on *Let APRSdroid use this tracker*. The port defaults
+   to 8001.
+2. In APRSdroid's preferences: connection protocol *TNC (KISS)*, connection type *TCP/IP*,
+   server `127.0.0.1` and the port from step 1.
+3. Use the tracker's callsign as APRSdroid's callsign, so replies and acks reach you, and
+   turn off APRSdroid's own position reports (the tracker already beacons).
+4. Connect to the tracker over Bluetooth in this app, then start APRSdroid.
+
+**How it works**
+
+- The app listens on 127.0.0.1 (this phone only) while the switch is on and a tracker is
+  connected over Bluetooth. Every packet the tracker hears or sends goes to APRSdroid;
+  every packet APRSdroid sends goes to the tracker, which transmits it. Messages
+  APRSdroid addresses to the tracker itself (queries, remote config) are answered by
+  the tracker instead of being transmitted.
+- It uses the same Bluetooth KISS link as the coverage logger, so it works only over
+  Bluetooth, and only with trackers set up for Bluetooth configuration ("Require PIN" on).
+- Only KISS data frames pass through. The tracker's RSSI/SNR reports and APRSdroid's
+  KISS parameter frames are dropped.
+- The app keeps running with the screen off (the *Tracker link* notification) and
+  reconnects to the tracker if the link drops. APRSdroid stays connected meanwhile.
+- Any app on the phone can connect to the port while it's on, and send through the tracker.
 
 ## Credits
 

@@ -2,6 +2,7 @@
 
 package io.github.jeepnjonny.lorafieldops.platform
 
+import io.github.jeepnjonny.lorafieldops.bridge.KissSubscription
 import io.github.jeepnjonny.lorafieldops.serial.CONFIG_RX_CHAR_UUID
 import io.github.jeepnjonny.lorafieldops.serial.CONFIG_SERVICE_UUID
 import io.github.jeepnjonny.lorafieldops.serial.CONFIG_TX_CHAR_UUID
@@ -229,10 +230,11 @@ internal class IosBleLink(
     private val _connectionEvents = MutableSharedFlow<ConnectionEvent>(extraBufferCapacity = 8)
     override val connectionEvents: SharedFlow<ConnectionEvent> = _connectionEvents
 
-    // Raw bytes from the KISS service, only while [setKissNotifications] is on (coverage
+    // Raw bytes from the KISS service, only while [kissSubscription] is held (coverage
     // logger). Kept apart from [rxFlow] so the setup CLI never sees KISS traffic.
     private val _kissFlow = MutableSharedFlow<ByteArray>(extraBufferCapacity = 512)
     override val kissFlow: SharedFlow<ByteArray> = _kissFlow
+    override val kissSubscription = KissSubscription(::setKissNotifications) { opened }
 
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private val opMutex = Mutex()
@@ -294,7 +296,7 @@ internal class IosBleLink(
      * Throws if the tracker has no KISS characteristic or the subscription fails; the
      * setup link is unaffected either way.
      */
-    override suspend fun setKissNotifications(enabled: Boolean) = withContext(Dispatchers.Main) {
+    private suspend fun setKissNotifications(enabled: Boolean) = withContext(Dispatchers.Main) {
         val c = kissTx ?: throw BleException("This tracker has no Bluetooth KISS service")
         if (!opened) throw BleException("Bluetooth link not open")
         gattOp("KISS subscribe") { peripheral.setNotifyValue(enabled, c) }
