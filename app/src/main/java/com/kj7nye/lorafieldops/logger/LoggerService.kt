@@ -5,14 +5,19 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import android.util.Log
 import com.kj7nye.lorafieldops.MainActivity
 import com.kj7nye.lorafieldops.R
+import com.kj7nye.lorafieldops.bridge.BridgeRuntime
+import com.kj7nye.lorafieldops.bridge.KissBridge
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -25,10 +30,12 @@ private const val CHANNEL_ID = "coverage_logger"
 private const val NOTIFICATION_ID = 0x4C47   // "LG"
 
 /**
- * Foreground service (type connectedDevice) that keeps the app process alive while the
- * coverage logger is on and a tracker is connected, so logging continues with the
- * screen off during a drive. The logging itself lives in [CoverageLogger]; this only
- * holds the process and shows "Logging K7ABC-9: N sent, M heard, Q queued".
+ * Foreground service (type connectedDevice) that keeps the app process alive while a
+ * Bluetooth link feature is on and a tracker is connected: the coverage logger, the
+ * APRSdroid bridge, or both. Logging and the APRSdroid link then keep working with the
+ * screen off during a drive. The work itself lives in [CoverageLogger] and [KissBridge];
+ * this only holds the process and shows what they are doing, e.g.
+ * "Logging K7ABC-9: N sent, M heard, Q queued · APRSdroid connected".
  */
 class LoggerService : Service() {
 
@@ -41,19 +48,23 @@ class LoggerService : Service() {
         running = true
         createChannel()
         val logger = CoverageLogger.get(this)
-        if (!goForeground(text(logger.runtime.value, 0))) return
+        val bridge = KissBridge.get(this)
+        if (!goForeground(text(logger.isEnabled, logger.runtime.value, 0, bridge.isEnabled, bridge.runtime.value))) return
         scope.launch {
-            combine(logger.runtime, logger.queuedCount) { rt, q -> text(rt, q) }
+            combine(
+                logger.settingsStore.settings, logger.runtime, logger.queuedCount,
+                bridge.settingsStore.settings, bridge.runtime,
+            ) { ls, rt, q, bs, br -> text(ls.enabled, rt, q, bs.enabled, br) }
                 .distinctUntilChanged()
                 .collect { t ->
-                    if (!logger.serviceWanted) { stopSelf(); return@collect }
+                    if (!wanted(this@LoggerService)) { stopSelf(); return@collect }
                     getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, build(t))
                 }
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!CoverageLogger.get(this).serviceWanted) stopSelf()
+        if (!wanted(this)) stopSelf()
         // Not sticky: after the process dies there is no BLE link to log from.
         return START_NOT_STICKY
     }
@@ -76,10 +87,20 @@ class LoggerService : Service() {
         false
     }
 
-    private fun text(rt: LoggerRuntime, queued: Int): String = when {
-        rt.logging -> "Logging ${rt.device}: ${rt.sent} sent, ${rt.heard} heard, $queued queued"
-        rt.reconnecting -> "Reconnecting to tracker… $queued queued"
-        else -> "Coverage logger: $queued queued"
+    private fun text(loggerOn: Boolean, rt: LoggerRuntime, queued: Int, bridgeOn: Boolean, br: BridgeRuntime): String {
+        val parts = mutableListOf<String>()
+        if (loggerOn) parts += when {
+            rt.logging -> "Logging ${rt.device}: ${rt.sent} sent, ${rt.heard} heard, $queued queued"
+            rt.reconnecting -> "Logger: $queued queued"
+            else -> "Coverage logger: $queued queued"
+        }
+        if (bridgeOn) parts += when {
+            br.clients > 0 -> "APRSdroid connected"
+            br.listening -> "Waiting for APRSdroid"
+            else -> "APRSdroid link off"
+        }
+        val reconnecting = rt.reconnecting || br.reconnecting
+        return (if (reconnecting) "Reconnecting to tracker… " else "") + parts.joinToString(" · ")
     }
 
     private fun build(text: String): Notification {
@@ -90,7 +111,7 @@ class LoggerService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_logger)
-            .setContentTitle("Coverage logger")
+            .setContentTitle("Tracker link")
             .setContentText(text)
             .setContentIntent(open)
             .setOngoing(true)
@@ -104,14 +125,48 @@ class LoggerService : Service() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = getSystemService(NotificationManager::class.java) ?: return
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "Coverage logger", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "Shown while the coverage logger records a connected tracker"
+            NotificationChannel(CHANNEL_ID, "Tracker link", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "Shown while the coverage logger or the APRSdroid link uses a connected tracker"
             }
         )
     }
 
     companion object {
+        private const val TAG = "LoggerService"
+
         @Volatile var running: Boolean = false
             private set
+
+        /** We asked the service to stop and it may not have finished ([running] still true). */
+        @Volatile private var stopRequested = false
+
+        /** True while the coverage logger or the APRSdroid bridge needs the process kept alive. */
+        fun wanted(context: Context): Boolean =
+            CoverageLogger.get(context).serviceWanted || KissBridge.get(context).serviceWanted
+
+        /**
+         * Starts or stops the service to match [wanted]. Called by the logger and the bridge
+         * whenever their state changes. The service stays up across a session restart on
+         * the same link: Android 12+ won't let it start again from the background.
+         */
+        @Synchronized
+        fun update(context: Context) {
+            val app = context.applicationContext
+            if (wanted(app)) {
+                if (!running || stopRequested) {
+                    stopRequested = false
+                    try {
+                        ContextCompat.startForegroundService(app, Intent(app, LoggerService::class.java))
+                    } catch (e: Exception) {
+                        // Android 12+ refuses to start a foreground service from the background.
+                        // Everything still runs while the app is alive; the next foreground start retries.
+                        Log.w(TAG, "couldn't start link service: ${e.javaClass.simpleName}")
+                    }
+                }
+            } else if (running && !stopRequested) {
+                stopRequested = true
+                app.stopService(Intent(app, LoggerService::class.java))
+            }
+        }
     }
 }

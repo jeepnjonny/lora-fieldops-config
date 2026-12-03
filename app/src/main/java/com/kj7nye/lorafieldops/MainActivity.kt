@@ -192,12 +192,12 @@ private fun MainNavigation(vm: ConfigViewModel) {
                                 label = { Text("Log") },
                             )
                         } else {
-                            // Coverage logger rides on the Bluetooth link, so it takes the Log slot there.
+                            // The logger and the APRSdroid link ride on the Bluetooth link, so they take the Log slot there.
                             NavigationBarItem(
                                 selected = currentRoute == ROUTE_LOGGER,
                                 onClick = { navController.navigate(ROUTE_LOGGER) { launchSingleTop = true } },
                                 icon = { Icon(Icons.Default.Sensors, null) },
-                                label = { Text("Logger") },
+                                label = { Text("Link") },
                             )
                         }
                     }

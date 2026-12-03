@@ -61,8 +61,10 @@ private fun fieldsChangedSinceSave(baseUrl: String, apiKey: String, device: Stri
     baseUrl != s.baseUrl || apiKey != s.apiKey || device != s.device
 
 /**
- * Settings and status for the optional coverage logger. [onBack] is shown as a back
- * arrow when the screen was opened from the connection screen (no bottom bar there).
+ * The "Bluetooth link" screen: settings and status for the features that ride on the
+ * tracker's Bluetooth connection, the APRSdroid link and the optional coverage logger.
+ * [onBack] is shown as a back arrow when the screen was opened from the connection
+ * screen (no bottom bar there).
  */
 @Composable
 fun CoverageLoggerScreen(
@@ -112,8 +114,16 @@ fun CoverageLoggerScreen(
             if (onBack != null) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
             }
-            Text("Coverage logger", style = MaterialTheme.typography.headlineSmall)
+            Text("Bluetooth link", style = MaterialTheme.typography.headlineSmall)
         }
+
+        AprsdroidBridgeCard()
+
+        Text(
+            "Coverage logger",
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.padding(top = 8.dp).semantics { heading() },
+        )
         Text(
             "Records what the tracker sends and hears over Bluetooth and uploads it to the APRS " +
                 "Coverage website, so two trackers can be compared exactly. Works on Bluetooth " +
@@ -185,8 +195,8 @@ fun CoverageLoggerScreen(
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 SwitchRow("Enable coverage logger", settings.enabled, vm::setEnabled)
                 Text(
-                    "The tracker allows one Bluetooth phone at a time, so APRSDroid (or APRS.fi) " +
-                        "can't be connected to it while the logger is.",
+                    "The tracker allows one Bluetooth phone at a time, so APRSdroid (or APRS.fi) " +
+                        "can't connect to it directly while the logger is. Use Share with APRSdroid above instead.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -10,6 +10,7 @@ import android.os.Looper
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.hoho.android.usbserial.driver.UsbSerialDriver
+import com.kj7nye.lorafieldops.bridge.KissBridge
 import com.kj7nye.lorafieldops.logger.CoverageLogger
 import com.kj7nye.lorafieldops.model.AprsIsConfig
 import com.kj7nye.lorafieldops.model.BatteryConfig
@@ -122,9 +123,23 @@ class ConfigViewModel(app: Application) : AndroidViewModel(app) {
     private var protocol: ProtocolHandler? = null
     /** Optional coverage logger; does nothing unless the user switched it on. */
     val coverageLogger = CoverageLogger.get(app)
-    /** Last tracker connected over BLE, for the logger's automatic reconnect. */
+    /** Optional APRSdroid link (KISS over TCP on 127.0.0.1); does nothing unless switched on. */
+    val kissBridge = KissBridge.get(app)
+    /** Last tracker connected over BLE, for the automatic reconnect. */
     private var lastBleTracker: BleTrackerInfo? = null
     private var reconnectJob: Job? = null
+    private val _autoReconnecting = MutableStateFlow(false)
+    /** The BLE link dropped and the app is getting it back for the logger or the APRSdroid link. */
+    val autoReconnecting: StateFlow<Boolean> = _autoReconnecting.asStateFlow()
+
+    /** A feature that rides on the BLE link is on, so a dropped link is reconnected automatically. */
+    private val keepBleLinkUp: Boolean get() = coverageLogger.isEnabled || kissBridge.isEnabled
+
+    private fun setLinkReconnecting(on: Boolean) {
+        _autoReconnecting.value = on
+        coverageLogger.setReconnecting(on)
+        kissBridge.setReconnecting(on)
+    }
     /** Link the user last opened, for [retryConnection]. */
     private var lastTarget: LinkTarget? = null
     private val _retryLabel = MutableStateFlow<String?>(null)
@@ -301,7 +316,10 @@ class ConfigViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     is ConnectionEvent.Opened -> {
                         _connectionState.value = ConnectionState.Connected(event.label, link.kind)
-                        if (link is BleTransport) coverageLogger.attach(link)
+                        if (link is BleTransport) {
+                            coverageLogger.attach(link)
+                            kissBridge.attach(link)
+                        }
                         // Own job: the handshake can take 45 s+ and a Lost/Error arriving
                         // meanwhile must be handled right away, not after it.
                         setupJob?.cancel()
@@ -312,7 +330,11 @@ class ConfigViewModel(app: Application) : AndroidViewModel(app) {
                         setupJob?.cancel()
                         proto.close()
                         protocol = null
-                        if (link is BleTransport) coverageLogger.detach(reconnecting = reconnectJob?.isActive == true)
+                        if (link is BleTransport) {
+                            val reconnecting = reconnectJob?.isActive == true
+                            coverageLogger.detach(reconnecting)
+                            kissBridge.detach(reconnecting)
+                        }
                         releaseBleTransport(link)
                     }
                     is ConnectionEvent.Lost -> {
@@ -320,11 +342,14 @@ class ConfigViewModel(app: Application) : AndroidViewModel(app) {
                         setupJob?.cancel()
                         proto.close()
                         protocol = null
-                        val autoReconnect = link is BleTransport && coverageLogger.isEnabled
-                        if (link is BleTransport) coverageLogger.detach(reconnecting = autoReconnect)
+                        val autoReconnect = link is BleTransport && keepBleLinkUp
+                        if (link is BleTransport) {
+                            coverageLogger.detach(reconnecting = autoReconnect)
+                            kissBridge.detach(reconnecting = autoReconnect)
+                        }
                         releaseBleTransport(link)
                         if (autoReconnect) {
-                            snack("Tracker disconnected — reconnecting for the coverage logger")
+                            snack("Tracker disconnected — reconnecting")
                             scheduleLoggerReconnect()
                         } else {
                             snack("Device disconnected — reconnect to continue")
@@ -369,28 +394,29 @@ class ConfigViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Coverage logger only: when a logging BLE link drops (out of range on a drive), keep
-     * trying to reconnect to the same tracker so logging resumes by itself. Stops as soon
-     * as the user connects or disconnects, or switches the logger off. The tracker is
-     * already paired, so no PIN prompt appears.
+     * Coverage logger and APRSdroid link only: when their BLE link drops (out of range on
+     * a drive), keep trying to reconnect to the same tracker so they resume by themselves.
+     * Stops as soon as the user connects or disconnects, or switches both off. The tracker
+     * is already paired, so no PIN prompt appears.
      */
     private fun scheduleLoggerReconnect() {
         val tracker = lastBleTracker ?: return
         reconnectJob?.cancel()
-        coverageLogger.setReconnecting(true)
+        setLinkReconnecting(true)
         reconnectJob = viewModelScope.launch {
             var wait = LOGGER_RECONNECT_FIRST_MS
             try {
                 while (true) {
                     delay(wait)
-                    if (!coverageLogger.isEnabled || _connectionState.value !is ConnectionState.Error) break
+                    if (!keepBleLinkUp || _connectionState.value !is ConnectionState.Error) break
                     openBle(tracker)
                     val outcome = _connectionState.first { it !is ConnectionState.Connecting }
                     if (outcome !is ConnectionState.Error) break
                     wait = (wait * 2).coerceAtMost(LOGGER_RECONNECT_MAX_MS)
                 }
             } finally {
-                if (_connectionState.value !is ConnectionState.Connected) coverageLogger.setReconnecting(false)
+                if (_connectionState.value !is ConnectionState.Connected) setLinkReconnecting(false)
+                else _autoReconnecting.value = false
             }
         }
     }
@@ -398,12 +424,13 @@ class ConfigViewModel(app: Application) : AndroidViewModel(app) {
     private fun cancelLoggerReconnect() {
         reconnectJob?.cancel()
         reconnectJob = null
-        coverageLogger.setReconnecting(false)
+        setLinkReconnecting(false)
     }
 
     fun disconnect() {
         cancelLoggerReconnect()
         coverageLogger.detach()
+        kissBridge.detach()
         // Cancel the event collector FIRST so the Lost event emitted when the port
         // closes cannot overwrite the Disconnected state we're about to set.
         connectionEventJob?.cancel()
@@ -444,6 +471,7 @@ class ConfigViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         reconnectJob?.cancel()
         coverageLogger.detach()
+        kissBridge.detach()
         stopLocationFetch()
         bleScanner.stop()
         transport?.close()

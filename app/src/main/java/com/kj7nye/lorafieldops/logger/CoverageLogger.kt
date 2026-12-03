@@ -1,11 +1,9 @@
 package com.kj7nye.lorafieldops.logger
 
 import android.content.Context
-import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.Log
-import androidx.core.content.ContextCompat
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
@@ -226,6 +224,7 @@ class CoverageLogger private constructor(context: Context) {
     private suspend fun runSession(link: BleTransport, s: LoggerSettings, device: String) {
         val recorder = PacketRecorder(device, includeTx = s.uploadTx, includeRx = s.uploadRx)
         val sessionScope = CoroutineScope(scope.coroutineContext + Job(scope.coroutineContext[Job]))
+        var subscribed = false
         try {
             // Collect before subscribing so the first frame isn't missed.
             sessionScope.launch {
@@ -240,8 +239,10 @@ class CoverageLogger private constructor(context: Context) {
                 }
             }
             try {
-                link.setKissNotifications(true)
+                link.acquireKiss()
+                subscribed = true
             } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 _runtime.update { it.copy(logging = false, linkError = e.message ?: "Couldn't subscribe to KISS") }
                 updateService()
                 return
@@ -259,10 +260,8 @@ class CoverageLogger private constructor(context: Context) {
         } finally {
             sessionScope.coroutineContext[Job]?.cancel()
             queue(synchronized(recorder) { recorder.flush(System.currentTimeMillis(), force = true) }, device)
-            // Turn the subscription off if the link is still up (logger switched off mid-session).
-            if (transport === link && link.isOpen) {
-                withContext(NonCancellable) { runCatching { link.setKissNotifications(false) } }
-            }
+            // Hand back the subscription (the transport turns it off when nobody else uses it).
+            if (subscribed) withContext(NonCancellable) { link.releaseKiss() }
             _runtime.update { it.copy(logging = false) }
             updateService()
             if (settings.enabled) scheduleUpload()
@@ -373,27 +372,7 @@ class CoverageLogger private constructor(context: Context) {
     val serviceWanted: Boolean
         get() = isEnabled && (transport != null || _runtime.value.logging || _runtime.value.reconnecting)
 
-    /** We asked the service to stop and it may not have finished ([LoggerService.running] still true). */
-    @Volatile private var stopRequested = false
-
-    @Synchronized
-    private fun updateService() {
-        if (serviceWanted) {
-            if (!LoggerService.running || stopRequested) {
-                stopRequested = false
-                try {
-                    ContextCompat.startForegroundService(app, Intent(app, LoggerService::class.java))
-                } catch (e: Exception) {
-                    // Android 12+ refuses to start a foreground service from the background.
-                    // Logging still runs while the app is alive; the next foreground start retries.
-                    Log.w(TAG, "couldn't start logger service: ${e.javaClass.simpleName}")
-                }
-            }
-        } else if (LoggerService.running && !stopRequested) {
-            stopRequested = true
-            app.stopService(Intent(app, LoggerService::class.java))
-        }
-    }
+    private fun updateService() = LoggerService.update(app)
 
     companion object {
         @Volatile private var instance: CoverageLogger? = null
