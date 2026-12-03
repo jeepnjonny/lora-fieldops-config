@@ -13,7 +13,6 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Looper
 import android.util.Log
-import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
@@ -24,10 +23,12 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import com.hoho.android.usbserial.driver.UsbSerialDriver
+import io.github.jeepnjonny.lorafieldops.bridge.AndroidKissBridge
 import io.github.jeepnjonny.lorafieldops.firmware.AndroidFirmwarePlatform
 import io.github.jeepnjonny.lorafieldops.logger.CoverageLogger
 import io.github.jeepnjonny.lorafieldops.platform.FirmwarePlatform
 import io.github.jeepnjonny.lorafieldops.logger.HttpPoster
+import io.github.jeepnjonny.lorafieldops.logger.KeepAliveUser
 import io.github.jeepnjonny.lorafieldops.logger.LogQueueDb
 import io.github.jeepnjonny.lorafieldops.logger.LogQueueStore
 import io.github.jeepnjonny.lorafieldops.logger.LoggerPlatform
@@ -66,6 +67,7 @@ class AndroidPlatform private constructor(context: Context) : AppPlatform {
     override val usb: UsbSupport = usbSupport
     override val location: LocationSource = AndroidLocationSource(app)
     override val coverageLogger = CoverageLogger(AndroidLoggerPlatform(app))
+    override val kissBridge = AndroidKissBridge(app)
     override val firmware: FirmwarePlatform = AndroidFirmwarePlatform(app)
 
     override fun bleLink(tracker: BleTrackerInfo): BleLink =
@@ -173,30 +175,8 @@ private class AndroidLoggerPlatform(context: Context) : LoggerPlatform {
         WorkManager.getInstance(app).cancelUniqueWork(UPLOAD_WORK)
     }
 
-    /** We asked the service to stop and it may not have finished ([LoggerService.running] still true). */
-    @Volatile private var stopRequested = false
-
-    /**
-     * The foreground service runs while the logger wants to keep the app alive. Called
-     * under the logger's lock, so start/stop decisions don't interleave.
-     */
-    override fun setKeepAlive(wanted: Boolean) {
-        if (wanted) {
-            if (!LoggerService.running || stopRequested) {
-                stopRequested = false
-                try {
-                    ContextCompat.startForegroundService(app, Intent(app, LoggerService::class.java))
-                } catch (e: Exception) {
-                    // Android 12+ refuses to start a foreground service from the background.
-                    // Logging still runs while the app is alive; the next foreground start retries.
-                    Log.w(TAG, "couldn't start logger service: ${e.javaClass.simpleName}")
-                }
-            }
-        } else if (LoggerService.running && !stopRequested) {
-            stopRequested = true
-            app.stopService(Intent(app, LoggerService::class.java))
-        }
-    }
+    /** The foreground service runs while the logger (or the APRSdroid bridge) wants the app kept alive. */
+    override fun setKeepAlive(wanted: Boolean) = LoggerService.setWanted(app, KeepAliveUser.LOGGER, wanted)
 
     override fun logWarning(message: String, error: Throwable?) {
         Log.w(TAG, message, error)

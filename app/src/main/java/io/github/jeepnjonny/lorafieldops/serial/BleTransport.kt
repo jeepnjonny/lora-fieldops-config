@@ -16,6 +16,7 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import java.io.IOException
+import io.github.jeepnjonny.lorafieldops.bridge.KissSubscription
 import io.github.jeepnjonny.lorafieldops.firmware.OtaLink
 import io.github.jeepnjonny.lorafieldops.platform.BleLink
 import io.github.jeepnjonny.lorafieldops.platform.TrackerUpdateServices
@@ -40,6 +41,8 @@ import kotlinx.coroutines.withTimeout
 
 /** APRS.fi KISS TNC service: advertised by the tracker (used to find it in a scan). */
 val KISS_SERVICE: UUID = UUID.fromString(KISS_SERVICE_UUID)
+/** KISS service: phone -> tracker writes carrying KISS frames for the tracker to transmit. */
+private val KISS_RX_CHAR: UUID = UUID.fromString(KISS_RX_CHAR_UUID)
 /** KISS service: tracker -> phone notifications carrying KISS frames (heard packets and its own TX). */
 private val KISS_TX_CHAR: UUID = UUID.fromString(KISS_TX_CHAR_UUID)
 
@@ -120,10 +123,12 @@ class BleTransport(
     private val _connectionEvents = MutableSharedFlow<ConnectionEvent>(extraBufferCapacity = 8)
     override val connectionEvents: SharedFlow<ConnectionEvent> = _connectionEvents
 
-    // Raw bytes from the KISS service, only while [setKissNotifications] is on (coverage
-    // logger). Kept apart from [rxFlow] so the setup CLI never sees KISS traffic.
+    // Raw bytes from the KISS service, only while at least one user holds [kissSubscription]
+    // (coverage logger, APRSdroid bridge). Kept apart from [rxFlow] so the setup CLI
+    // never sees KISS traffic.
     private val _kissFlow = MutableSharedFlow<ByteArray>(extraBufferCapacity = 512)
     override val kissFlow: SharedFlow<ByteArray> = _kissFlow
+    override val kissSubscription = KissSubscription(::setKissNotifications) { opened }
 
     // Control-characteristic notifications of the ESP32 update service.
     private val _otaFlow = MutableSharedFlow<ByteArray>(extraBufferCapacity = 256)
@@ -134,6 +139,9 @@ class BleTransport(
     @Volatile private var gatt: BluetoothGatt? = null
     @Volatile private var configRxChar: BluetoothGattCharacteristic? = null
     @Volatile private var kissTxChar: BluetoothGattCharacteristic? = null
+    @Volatile private var kissRxChar: BluetoothGattCharacteristic? = null
+    /** Keeps the chunks of one KISS frame together when several writers send at once. */
+    private val kissWriteMutex = Mutex()
     @Volatile private var otaControlChar: BluetoothGattCharacteristic? = null
     @Volatile private var otaDataChar: BluetoothGattCharacteristic? = null
     @Volatile private var dfuControlChar: BluetoothGattCharacteristic? = null
@@ -178,6 +186,16 @@ class BleTransport(
 
     override suspend fun write(data: ByteArray) {
         val characteristic = configRxChar ?: throw IOException("Bluetooth link not open")
+        writeChunks(characteristic, data)
+    }
+
+    /** The tracker reassembles frames split across writes. */
+    override suspend fun writeKiss(frame: ByteArray) {
+        val characteristic = kissRxChar ?: throw IOException("This tracker can't take packets over Bluetooth")
+        kissWriteMutex.withLock { writeChunks(characteristic, frame) }
+    }
+
+    private suspend fun writeChunks(characteristic: BluetoothGattCharacteristic, data: ByteArray) {
         // ATT write payload is MTU - 3; never below the BLE minimum of 20.
         val chunkSize = (attMtu - 3).coerceAtLeast(20)
         var offset = 0
@@ -228,8 +246,10 @@ class BleTransport(
             ?: throw IOException(MSG_NO_CONFIG_SERVICE)
         configRxChar = configService.getCharacteristic(CONFIG_RX_CHAR)
             ?: throw IOException(MSG_NO_CONFIG_SERVICE)
-        // Optional: only the coverage logger uses it, and only when switched on.
-        kissTxChar = gatt?.getService(KISS_SERVICE)?.getCharacteristic(KISS_TX_CHAR)
+        // Optional: only the coverage logger and the APRSdroid bridge use it, when switched on.
+        val kissService = gatt?.getService(KISS_SERVICE)
+        kissTxChar = kissService?.getCharacteristic(KISS_TX_CHAR)
+        kissRxChar = kissService?.getCharacteristic(KISS_RX_CHAR)
         // Firmware update support is detected by service presence (after the cache
         // refresh in discoverConfigService), never by version number.
         gatt?.getService(OTA_SERVICE)?.let { ota ->
@@ -327,7 +347,7 @@ class BleTransport(
      * while a setup session is running. Throws IOException if the tracker has no KISS
      * characteristic or the subscription fails; the setup link is unaffected either way.
      */
-    override suspend fun setKissNotifications(enabled: Boolean) {
+    private suspend fun setKissNotifications(enabled: Boolean) {
         val char = kissTxChar ?: throw IOException("This tracker has no Bluetooth KISS service")
         val g = gatt ?: throw IOException("Bluetooth link not open")
         if (!g.setCharacteristicNotification(char, enabled)) throw IOException("Couldn't change KISS notifications")
@@ -495,6 +515,7 @@ class BleTransport(
     private fun releaseGatt() {
         configRxChar = null
         kissTxChar = null
+        kissRxChar = null
         otaControlChar = null
         otaDataChar = null
         dfuControlChar = null

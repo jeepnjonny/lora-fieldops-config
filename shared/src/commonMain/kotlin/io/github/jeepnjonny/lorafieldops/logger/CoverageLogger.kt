@@ -36,7 +36,7 @@ private const val INSERT_ATTEMPTS = 4
 
 /** What the logger is doing right now; drives the logger screen and the notification. */
 data class LoggerRuntime(
-    /** A tracker link is attached and KISS notifications are on. */
+    /** A tracker link is attached and its KISS notifications are on. */
     val logging: Boolean = false,
     /** The link dropped and the app is trying to get it back. */
     val reconnecting: Boolean = false,
@@ -243,6 +243,7 @@ class CoverageLogger(private val platform: LoggerPlatform) {
         val recorder = PacketRecorder(device, includeTx = s.uploadTx, includeRx = s.uploadRx)
         val recorderLock = SyncLock()
         val sessionScope = CoroutineScope(scope.coroutineContext + Job(scope.coroutineContext[Job]))
+        var subscribed = false
         try {
             // Collect before subscribing so the first frame isn't missed.
             sessionScope.launch {
@@ -257,8 +258,10 @@ class CoverageLogger(private val platform: LoggerPlatform) {
                 }
             }
             try {
-                link.setKissNotifications(true)
+                link.kissSubscription.acquire()
+                subscribed = true
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 _runtime.update { it.copy(logging = false, linkError = e.message ?: "Couldn't subscribe to KISS") }
                 updateService()
                 return
@@ -276,10 +279,8 @@ class CoverageLogger(private val platform: LoggerPlatform) {
         } finally {
             sessionScope.coroutineContext[Job]?.cancel()
             queue(recorderLock.withLock { recorder.flush(nowMillis(), force = true) }, device)
-            // Turn the subscription off if the link is still up (logger switched off mid-session).
-            if (transport === link && link.isOpen) {
-                withContext(NonCancellable) { runCatching { link.setKissNotifications(false) } }
-            }
+            // Hand back the subscription (the link turns it off when nobody else uses it).
+            if (subscribed) withContext(NonCancellable) { link.kissSubscription.release() }
             _runtime.update { it.copy(logging = false) }
             updateService()
             if (settings.enabled) scheduleUpload()

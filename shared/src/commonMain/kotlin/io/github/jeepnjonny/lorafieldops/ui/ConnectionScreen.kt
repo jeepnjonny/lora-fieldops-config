@@ -49,7 +49,8 @@ fun ConnectionScreen(
     onConnected: () -> Unit,
 ) {
     val state by vm.connectionState.collectAsStateWithLifecycle()
-    val loggerRuntime by vm.coverageLogger.runtime.collectAsStateWithLifecycle()
+    val autoReconnecting by vm.autoReconnecting.collectAsStateWithLifecycle()
+    val hasBridge = vm.kissBridge != null
     val retryLabel by vm.retryLabel.collectAsStateWithLifecycle()
     var devices by remember { mutableStateOf<List<UsbDeviceInfo>>(emptyList()) }
     val hasUsb = vm.platform.usb != null
@@ -96,7 +97,7 @@ fun ConnectionScreen(
             is ConnectionState.Error, ConnectionState.Disconnected -> {
                 if (s is ConnectionState.Error) {
                     WarningBanner(s.message)
-                    if (!loggerRuntime.reconnecting) {
+                    if (!autoReconnecting) {
                         retryLabel?.let { label ->
                             Spacer(Modifier.height(8.dp))
                             Button(onClick = { vm.retryConnection() }) {
@@ -108,12 +109,13 @@ fun ConnectionScreen(
                     }
                     Spacer(Modifier.height(16.dp))
                 }
-                if (loggerRuntime.reconnecting) {
+                if (autoReconnecting) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                         Spacer(Modifier.width(12.dp))
                         Text(
-                            "Coverage logger: reconnecting to the tracker automatically…",
+                            if (hasBridge) "Reconnecting to the tracker automatically for the logger / APRSdroid link…"
+                                else "Coverage logger: reconnecting to the tracker automatically…",
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.weight(1f),
                         )
@@ -135,7 +137,9 @@ fun ConnectionScreen(
                 Spacer(Modifier.height(24.dp))
                 HorizontalDivider()
                 Spacer(Modifier.height(12.dp))
-                TextButton(onClick = onOpenLogger) { Text("Coverage logger settings") }
+                TextButton(onClick = onOpenLogger) {
+                    Text(if (hasBridge) "Logger & APRSdroid settings" else "Coverage logger settings")
+                }
             }
         }
     }
