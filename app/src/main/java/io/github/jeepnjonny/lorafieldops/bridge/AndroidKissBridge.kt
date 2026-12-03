@@ -33,6 +33,7 @@ private const val TAG = "KissBridge"
 /** APRSdroid needs one connection; a few more allow e.g. a reconnect overlapping a stale socket. */
 private const val MAX_CLIENTS = 4
 private const val READ_BUFFER_BYTES = 1024
+private val IPV4_LOOPBACK: InetAddress = InetAddress.getByAddress("localhost", byteArrayOf(127, 0, 0, 1))
 
 /**
  * The Android [KissBridge]: a KISS-over-TCP server for APRSdroid's "TCP/IP TNC" (KISS
@@ -203,7 +204,9 @@ class AndroidKissBridge(context: Context) : KissBridge {
                 try {
                     server.reuseAddress = true
                     // Loopback only: other apps on this phone can connect, nothing off it can.
-                    server.bind(InetSocketAddress(InetAddress.getLoopbackAddress(), port), MAX_CLIENTS)
+                    // IPv4 127.0.0.1 explicitly: getLoopbackAddress() is ::1 on Android, and
+                    // APRSdroid connects to 127.0.0.1, which a ::1 socket doesn't accept.
+                    server.bind(InetSocketAddress(IPV4_LOOPBACK, port), MAX_CLIENTS)
                 } catch (e: IOException) {
                     // Closed by stopServer while binding is not an error worth showing.
                     if (!server.isClosed) _runtime.update {
